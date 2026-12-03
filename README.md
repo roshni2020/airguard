@@ -37,14 +37,15 @@ running autonomous tugs, autonomous-vehicle vendors shipping AI-written updates,
 | Step | Who | What |
 |---|---|---|
 | 1. Write an update | **Meta Muse Spark** | Turns "make the route 20% faster" into controller code. The output is AST-sanitised before it runs |
-| 2. Red-team it | **SubQ `subq-preview`** | Reads the full FAA AC, the SFO map, the code and **every earlier 0.1 s trace**, without summarising (up to **676k tokens in one call**), and designs harder scenarios each round. It never sees the implementer's reasoning |
-| 3. Screen and triage | **SubQ Snap `subq-snap-1.1`** | Reads about 370k tokens of raw traces in seconds, rates severity, and filters unrealistic tests. Advisory only |
+| 2. Red-team it | **SubQ Savant `subq-savant-1.4`** (recorded runs: its predecessor `subq-preview`) | Reads the full FAA AC, the SFO map, the code and **every earlier 0.1 s trace**, without summarising (up to **676k tokens in one call**), and designs harder scenarios each round. It never sees the implementer's reasoning |
+| 3. Screen and triage | **SubQ Snap `subq-snap-1.2`** (recorded runs: `subq-snap-1.1`) | Reads about 370k tokens of raw traces in seconds, rates severity, and filters unrealistic tests. Advisory only |
 | 4. Judge | **Deterministic Python** (`checks.py`) | Simulates every scenario on real SFO geometry. Fixed FAA-cited checks decide PASS or BLOCK. **No model decides** |
 | 5. Act | `verify.py` + **Twilio** | BLOCK: rollback, then a **Twilio voice call and SMS** to ops with the rule, FAA citation, stand and time. PASS: promote. Each verdict is hashed and reproducible |
 | 6. Improve | `improve.py` | SubQ grows the versioned test library. A new version is adopted **only if it catches more bad code on held-out tests without failing more good code** |
 
 **Agent check layer:** scenario schema validation (`verify.validate_scenario`), safety limits pinned to the
-versioned suite (they can only change through the held-out test), generated code sandboxed (`meta_implement.sanitize`),
+versioned suite (they can only change through the held-out test), every candidate sandbox-checked (`meta_implement.sanitize`)
+and simulated in a child process with a time limit and read-only observations (`verify.sim_isolated`),
 per-agent token budgets (`agents.py`), and every model call traced (`out/calls.jsonl`, hashes only).
 
 ## Results (live runs)
@@ -99,7 +100,8 @@ py fleet.py                     # whole-airport fleet simulation
 py calls.py --export            # agent call log
 # then open index.html (or the live site)
 ```
-LLM responses are cached in `cache/`, so `--offline` replays every run without API calls.
+LLM responses are cached in `cache/`, so `--offline` replays a run without API calls. The red-team prompt contains
+`sim.py`, `checks.py` and the built-in scenarios, so editing any of them needs one live run to record new replies.
 
 | File | Role |
 |---|---|
@@ -114,6 +116,6 @@ LLM responses are cached in `cache/`, so `--offline` replays every run without A
 
 - 2D point-mass tractor, simplified aircraft footprints, and a rectangular jet-blast zone. Engine and blast values are approximate.
 - Speed limits and clearances are example values. A real deployment uses the airport's own.
-- The gate certifies a single robot. The fleet hazards above (robot-to-robot, neighbouring aircraft) are not yet in the gate.
-- The gate is strict: it blocks 3 of 6 safe held-out variants, two of them for missing tight delivery deadlines rather than for safety.
+- The gate tests the candidate against scripted other tractors (`tractor_crossing`, `tractor_ahead`, rule `vehicle_clearance`). It does not yet run two copies of the candidate against each other, and the whole-airport hazards above (neighbouring aircraft) are not in the gate.
+- The gate is strict: it blocks 3 of 6 safe held-out variants, two of them for missing tight delivery deadlines rather than for safety. Deadline-only blocks are now labelled `block_kind: performance` and reported separately in the evals.
 - Twilio alerts need `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` and `ALERT_TO` in `.env`. Without them the gate prints "alert skipped" and carries on.

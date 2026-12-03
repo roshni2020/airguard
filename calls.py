@@ -36,6 +36,7 @@ if __name__ == "__main__" and "--export" in __import__("sys").argv:
             growth.append({"verdict": Path(f).name, "candidate": v["candidate"], "result": v["verdict"],
                            "rounds": [[r["round"], r.get("prompt_tokens") or 0] for r in v["rounds"]]})
     out = {"crew": agents.CREW, "calls": rows, "growth": growth,
-           "models": {"subq-preview": "SubQ long-context LLM", "subq-snap-1.1": "SubQ Snap decision model", "muse-spark-1.2": "Meta Muse Spark"}}
+           "models": {"subq-preview": "SubQ long-context LLM", "subq-snap-1.1": "SubQ Snap decision model", "muse-spark-1.2": "Meta Muse Spark",
+                      "subq-savant-1.4": "SubQ Savant long-context LLM", "subq-snap-1.2": "SubQ Snap decision model", "muse-spark-1.3": "Meta Muse Spark"}}
     (Path(__file__).parent / "out/calls.js").write_text("window.OBS = " + json.dumps(out, separators=(",", ":")) + ";\n")
     print(f"wrote out/calls.js ({len(rows)} calls, {len(growth)} long-horizon runs)")

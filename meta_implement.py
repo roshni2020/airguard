@@ -2,23 +2,26 @@
 
     py meta_implement.py --request "make the route 20% faster" --base tugs/tug_v1.py --out tugs/tug_meta_1.py
 
-The output is untrusted: only `math` and `sim` imports are allowed, no file/process/network
+The output is untrusted: only `math` and four geometry helpers from `sim` may be imported, no file/process/network
 access, and it must define Controller.step. It then goes through verify.py like any candidate.
 """
 import argparse, ast, sys
 from pathlib import Path
 import agents, llm
 
-ALLOWED_IMPORTS = {"math", "sim"}
-BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "globals", "getattr", "setattr"}
+SIM_NAMES = {"dist", "poly_sdist", "footprint_dist", "seg_dist"}   # pure geometry helpers; never the sim module itself
+BANNED_NAMES = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "getattr", "setattr",
+                "delattr", "breakpoint", "input"}
 
 
 def sanitize(code):
     tree = ast.parse(code)
     for n in ast.walk(tree):
-        if isinstance(n, ast.Import) and any(a.name.split(".")[0] not in ALLOWED_IMPORTS for a in n.names):
+        # `import sim` would hand the candidate the judge module itself (sim.AIRCRAFT, sim.Path, ...)
+        if isinstance(n, ast.Import) and any(a.name != "math" for a in n.names):
             raise ValueError(f"disallowed import line {n.lineno}")
-        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] not in ALLOWED_IMPORTS:
+        if isinstance(n, ast.ImportFrom) and not (n.level == 0 and (n.module == "math" or (
+                n.module == "sim" and all(a.name in SIM_NAMES for a in n.names)))):
             raise ValueError(f"disallowed import line {n.lineno}")
         if isinstance(n, ast.Name) and n.id in BANNED_NAMES:
             raise ValueError(f"disallowed name {n.id} line {n.lineno}")

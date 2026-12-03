@@ -7,9 +7,8 @@ fog, GPS noise, crew and debris. Some random scenarios are infeasible for ANY co
 so the gate scores them differentially: a fuzz scenario only counts if the currently
 approved controller passes it (verify.py --fuzz).
 """
-import argparse, json, math, os, random, time
+import argparse, json, math, multiprocessing, os, random, time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
 import sim, checks
 
 SEQS = [[], ["beacon_on"], ["beacon_on", "engines_running"],
@@ -51,25 +50,31 @@ def random_scenario(i, seed=0):
             "gps_noise": round(r.uniform(0.1, 2.5), 2), "aircraft": aircraft, "obstacles": obstacles}
 
 
+STRESS_TIMEOUT_S = 120   # + 1 s per scenario (one simulates in ~0.15 s on one core); raise on slow machines
+
+
 def _job(args):
-    path, scenarios = args
+    path, scenarios, params = args
     import verify
     ctrl = verify.load_controller(path)
     out = []
     for sc in scenarios:
         tr = sim.run(ctrl(), sc)
-        out.append({"name": sc["name"], "violations": checks.check(tr),
+        out.append({"name": sc["name"], "violations": checks.check(tr, params),
                     "near_misses": checks.near_misses(tr), "steps": len(tr["steps"])})
     return out
 
 
-def run_many(path, scenarios, workers=None):
+def run_many(path, scenarios, workers=None, params=None):
+    """params=None -> checks.FLOOR. Raises RuntimeError if the controller hangs."""
     workers = workers or os.cpu_count()
     chunks = [scenarios[i::workers] for i in range(workers)]
-    res = []
-    with ProcessPoolExecutor(workers) as ex:
-        for part in ex.map(_job, [(str(path), c) for c in chunks if c]):
-            res += part
+    with multiprocessing.Pool(workers) as pool:      # leaving the block kills a hung worker
+        try:
+            parts = pool.map_async(_job, [(str(path), c, params) for c in chunks if c]).get(STRESS_TIMEOUT_S + len(scenarios))
+        except multiprocessing.TimeoutError:
+            raise RuntimeError("controller did not finish the stress set within the time limit (hang or infinite loop)")
+    res = [r for part in parts for r in part]
     order = {sc["name"]: i for i, sc in enumerate(scenarios)}
     return sorted(res, key=lambda r: order[r["name"]])
 

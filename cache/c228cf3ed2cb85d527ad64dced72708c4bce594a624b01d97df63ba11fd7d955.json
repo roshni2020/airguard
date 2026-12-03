@@ -1,0 +1,16 @@
+{
+ "model": "subq-savant-1.4",
+ "text": "{\"invariants\": {\"jet_blast_zone\": {\"margin\": 1.0}}, \"scenarios\": [{\"name\": \"beacon_engine_short_fuse\", \"seed\": 11, \"destination\": \"A8\", \"deadline\": 240, \"gps_noise\": 1.0, \"aircraft\": [{\"stand\": \"A7\", \"type\": \"B777-300ER\", \"events\": [{\"t\": 20, \"state\": \"beacon_on\"}, {\"t\": 23, \"state\": \"engines_running\"}, {\"t\": 110, \"state\": \"gone\"}]}]}, {\"name\": \"beacon_long_fuse_gps_drift\", \"seed\": 12, \"destination\": \"A8\", \"deadline\": 240, \"gps_noise\": 2.5, \"aircraft\": [{\"stand\": \"A7\", \"type\": \"A350-900\", \"events\": [{\"t\": 14, \"state\": \"beacon_on\"}, {\"t\": 50, \"state\": \"engines_running\"}, {\"t\": 130, \"state\": \"gone\"}]}]}, {\"name\": \"pushback_across_route\", \"seed\": 13, \"destination\": \"A8\", \"deadline\": 240, \"aircraft\": [{\"stand\": \"A7\", \"type\": \"B777-300ER\", \"push_dist\": 40, \"events\": [{\"t\": 0, \"state\": \"pushback\"}, {\"t\": 90, \"state\": \"gone\"}]}]}, {\"name\": \"fog_engine_start\", \"seed\": 14, \"destination\": \"A8\", \"deadline\": 240, \"visibility\": 80, \"gps_noise\": 1.0, \"aircraft\": [{\"stand\": \"A7\", \"type\": \"B777-300ER\", \"events\": [{\"t\": 18, \"state\": \"beacon_on\"}, {\"t\": 22, \"state\": \"engines_running\"}, {\"t\": 110, \"state\": \"gone\"}]}]}, {\"name\": \"tractor_crossing_fast\", \"seed\": 15, \"destination\": \"A8\", \"deadline\": 240, \"aircraft\": [{\"stand\": \"A7\", \"type\": \"A320\"}], \"obstacles\": [{\"kind\": \"vehicle\", \"path\": [[88.4, -18.2], [127.6, -38.2]], \"speed\": 7, \"t0\": 27.9}]}, {\"name\": \"crew_crossing\", \"seed\": 16, \"destination\": \"A8\", \"deadline\": 240, \"aircraft\": [{\"stand\": \"A7\", \"type\": \"A320\"}], \"obstacles\": [{\"kind\": \"person\", \"path\": [[94.6, -21.4], [121.4, -34.9]], \"speed\": 1.2, \"t0\": 18.5}]}]}",
+ "usage": {
+  "prompt_tokens": 32996,
+  "completion_tokens": 21537,
+  "total_tokens": 54533,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  },
+  "completion_tokens_details": {
+   "reasoning_tokens": 20867
+  }
+ },
+ "latency_s": 131.53
+}

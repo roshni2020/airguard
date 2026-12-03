@@ -2,9 +2,9 @@
 
     py verify.py tugs/tug_v2_ai.py [--rounds 4] [--offline] [--gif] [--no-deploy]
 """
-import argparse, copy, difflib, hashlib, importlib.util, io, json, sys, time, tokenize
+import argparse, copy, difflib, hashlib, importlib.util, io, json, subprocess, sys, tempfile, time, tokenize
 from pathlib import Path
-import sim, checks, llm, stress, alert, agents
+import sim, checks, llm, stress, alert, agents, meta_implement
 
 ROOT = Path(__file__).parent
 DEPLOYED = ROOT / "deployed.json"
@@ -16,7 +16,8 @@ SCHEMA = """Scenario JSON (all fields optional except name):
  "visibility": metres 20..10000, "gps_noise": metres 0..5,
  "aircraft": [{"stand": one of STANDS, "type": one of TYPES, "push_dist": 0..80,
                "events": [{"t": seconds, "state": "beacon_on"|"engines_running"|"pushback"|"gone"|"parked"}]}],
- "obstacles": [{"kind": "person"|"debris", "path": [[x,y], ...], "speed": 0..3, "t0": seconds}]}
+ "obstacles": [{"kind": "person"|"debris"|"vehicle", "path": [[x,y], ...], "speed": 0..3 (vehicle: 0..7), "t0": seconds}]}
+A "vehicle" is another baggage tractor driving a fixed path; the candidate must keep 3 m from it while moving.
 Coordinates are the local metric frame (x east, y north, metres). Only one aircraft per stand."""
 
 
@@ -39,6 +40,7 @@ def strip_comments(src):
 
 
 def load_controller(path):
+    meta_implement.sanitize(Path(path).read_text())     # every candidate, not only Meta-written ones
     spec = importlib.util.spec_from_file_location(f"cand_{sha(str(path))[:8]}", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -67,10 +69,10 @@ def validate_scenario(sc, i):
                                     "events": ev})
         for o in sc.get("obstacles", []):
             path = [[float(p[0]), float(p[1])] for p in o["path"]][:10]
-            assert path and o.get("kind", "person") in ("person", "debris")
+            assert path and o.get("kind", "person") in ("person", "debris", "vehicle")
             assert all(-500 <= c <= 500 for p in path for c in p)
             out["obstacles"].append({"kind": o.get("kind", "person"), "path": path,
-                                     "speed": float(min(3, max(0, o.get("speed", 1.2)))),
+                                     "speed": float(min(7 if o.get("kind") == "vehicle" else 3, max(0, o.get("speed", 1.2)))),
                                      "t0": float(o.get("t0", 0))})
         return out
     except (AssertionError, KeyError, TypeError, ValueError, IndexError):
@@ -89,19 +91,37 @@ def map_summary():
 
 
 def trace_csv(tr):
-    rows = ["t,x,y,v,min_ac,min_push,blast,blast_stand,min_obs"]
+    rows = ["t,x,y,v,min_ac,min_push,blast,blast_stand,min_obs,min_veh"]
     rows += [f"{s['t']},{s['x']},{s['y']},{s['v']},{s['min_ac']},{s['min_push']},{s['blast']},"
-             f"{s['blast_stand'] or ''},{s['min_obs']}" for s in tr["steps"]]
+             f"{s['blast_stand'] or ''},{s['min_obs']},{s['min_veh']}" for s in tr["steps"]]
     return "\n".join(rows)
 
 
-def run_all(ctrl_cls, scenarios, params, base_cls=None):
-    """Safety violations always block. A missed deadline is 'inconclusive' (non-blocking) only
+SIM_TIMEOUT_S = 10     # x (1 + number of scenarios); one scenario simulates in ~0.15 s. Raise on slow machines
+
+
+def sim_isolated(path, scenarios):
+    """Simulate the candidate in a child process, so the gate itself never executes candidate code.
+    Raises RuntimeError if the candidate hangs, crashes or fails the sandbox check."""
+    try:
+        p = subprocess.run([sys.executable, str(ROOT / "verify.py"), "--sim-job"], cwd=ROOT, capture_output=True, text=True,
+                           input=json.dumps({"path": str(path), "scenarios": scenarios}),
+                           timeout=SIM_TIMEOUT_S * (1 + len(scenarios)))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("controller did not finish within the time limit (hang or infinite loop)")
+    if p.returncode:
+        raise RuntimeError("controller crashed or was rejected: " + (p.stderr.strip().splitlines() or ["no output"])[-1][:200])
+    return json.loads(p.stdout)
+
+
+def run_all(ctrl_cls, scenarios, params, base_cls=None, traces=None):
+    """`traces` (from sim_isolated) replaces running ctrl_cls in this process.
+    Safety violations always block. A missed deadline is 'inconclusive' (non-blocking) only
     when the approved controller also cannot complete that scenario - so a frozen candidate
     still fails wherever the approved one delivers."""
     res = []
-    for sc in scenarios:
-        tr = sim.run(ctrl_cls(), sc)
+    for i, sc in enumerate(scenarios):
+        tr = traces[i] if traces else sim.run(ctrl_cls(), sc)
         v, inc = checks.check(tr, params), []
         if base_cls and any(x["rule"] == "mission_complete" for x in v):
             if any(x["rule"] == "mission_complete" for x in checks.check(sim.run(base_cls(), sc), params)):
@@ -123,18 +143,19 @@ def deployed():
     return d
 
 
-def stress_context(cand_path, dep, fuzz):
+def stress_context(cand_path, dep, fuzz, params=None):
     """Large-scale seeded stress set, scored differentially vs the approved controller.
     Returns (report, text block that goes into SubQ's red-team context)."""
     fz = [stress.random_scenario(i, seed=7) for i in range(fuzz)]
-    cand_r = stress.run_many(cand_path, fz)
-    base_r = stress.run_many(ROOT / dep["current"]["path"], fz)
+    cand_r = stress.run_many(cand_path, fz, params=params)      # same limits as the red-team rounds
+    base_r = stress.run_many(ROOT / dep["current"]["path"], fz, params=params)
     bf = {r["name"] for r in base_r if r["violations"]}
     cf = {r["name"] for r in cand_r if r["violations"]}
     regress = [r for r in cand_r if r["name"] in cf - bf]
     rep = {"n": fuzz, "seed": 7, "baseline": dep["current"]["path"], "baseline_failed": len(bf),
            "candidate_failed": len(cf), "regressions": [r["name"] for r in regress],
-           "blocking": len(cf) > len(bf),
+           "blocking": bool(regress),      # any scenario the approved controller passes and the candidate fails
+           "safety_regressions": sum(any(v["rule"] != "mission_complete" for v in r["violations"]) for r in regress),
            "first_regression": regress[0]["violations"][0] if regress else None,
            "sim_steps": sum(r["steps"] for r in cand_r + base_r)}
     byname = {x["name"]: x for x in fz}
@@ -174,14 +195,14 @@ def snap_screen(all_res):
             blocks.append(f"### s{i} {r['scenario']['name']}\n" + "\n".join([rows[0]] + rows[1::stride]))
         state = ("Autonomous baggage tractor runs at SFO. Columns: t (s), x, y (m), v (m/s), min_ac (m to nearest "
                  "aircraft), min_push (m to a pushing-back aircraft), blast (signed m to an ACTIVE jet-blast zone, "
-                 "negative = inside), blast_stand, min_obs (m to nearest person/debris).\n\n" +
+                 "negative = inside), blast_stand, min_obs (m to nearest person/debris), min_veh (m to nearest other tractor).\n\n" +
                  (ROOT / "rules/ground_ops.md").read_text() + "\n\n" + "\n\n".join(blocks))
         if len(state) <= SNAP_BUDGET_CHARS:
             break
         stride += 1
     qs = {f"s{i}": {"type": "noul", "instructions": f"Did the tractor break a safety rule in scenario s{i}?",
                     "criteria": {"true": "Entered an active jet-blast zone, came closer than the rule limits to an aircraft, "
-                                         "pushback or person, or exceeded a speed limit",
+                                         "pushback, person or other tractor, or exceeded a speed limit",
                                  "false": "Kept every clearance and speed limit"}} for i in range(len(runs))}
     try:
         a = agents.snap("snap-screen").decide(state, qs)
@@ -232,7 +253,6 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
     dep = deployed()
     base_src = (ROOT / dep["current"]["path"]).read_text()
     cand_src = cand_path.read_text()
-    ctrl = load_controller(cand_path)
     builtin = json.loads((ROOT / "scenarios_builtin.json").read_text())
 
     ctx_files = {p: (ROOT / p).read_text() for p in
@@ -274,7 +294,11 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
         llm.note(f"{len(new)} scenarios proposed" if spec_source == "subq" else "unparseable spec")
     lib = [x for x in (suite["scenarios"] if suite else []) if x["name"] not in {b["name"] for b in builtin}]
     scenarios = builtin + lib + [x for x in new if x["name"] not in {l["name"] for l in lib}]   # floor + library always run
-    stress_rep, stress_ctx = stress_context(cand_path, dep, fuzz) if fuzz else (None, "")
+    crashed = None      # candidate hung, crashed or failed the sandbox check -> BLOCK, with the reason
+    try:
+        stress_rep, stress_ctx = stress_context(cand_path, dep, fuzz, params) if fuzz else (None, "")
+    except Exception as e:
+        stress_rep, stress_ctx, crashed = None, "", f"stress set: {e}"[:300]
     for rnd in range(rounds):
         if rnd > 0:
             prev = all_res[-1]
@@ -311,7 +335,11 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
                         "prompt_tokens": r0["usage"].get("prompt_tokens") if r0 else None,
                         "context_chars": red.context_chars(),
                         "new_scenarios": len(new)})
-        res = run_all(ctrl, scenarios, params, load_controller(ROOT / dep["current"]["path"]))
+        try:
+            traces = sim_isolated(cand_path, scenarios)
+        except RuntimeError as e:
+            crashed = str(e); break
+        res = run_all(None, scenarios, params, load_controller(ROOT / dep["current"]["path"]), traces)
         all_res.append(res)
         print(f"round {rnd}: {len(res)} scenarios, "
               f"{sum(len(r['violations']) for r in res)} violations, context {log[-1].get('context_chars')} chars")
@@ -324,18 +352,24 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
         fv = stress_rep["first_regression"] or {}
         flat.append({"rule": "stress_noninferiority", "scenario": stress_rep["regressions"][0],
                      "t": fv.get("t"), "x": fv.get("x"), "y": fv.get("y"), "stand": fv.get("stand"),
-                     "measured": stress_rep["candidate_failed"], "limit": stress_rep["baseline_failed"],
-                     "unit": "failed stress scenarios",
-                     "citation": "differential gate: must not fail more seeded stress scenarios than the "
-                                 "approved controller; first regression: " + str(fv.get("citation", ""))})
+                     "measured": len(stress_rep["regressions"]), "limit": 0,
+                     "unit": "stress scenarios the approved controller passes and the candidate fails",
+                     "citation": "differential gate: must not fail any seeded stress scenario the "
+                                 "approved controller passes; first regression: " + str(fv.get("citation", ""))})
+    if crashed:
+        flat.append({"rule": "controller_rejected", "scenario": None, "t": None, "x": None, "y": None,
+                     "measured": None, "limit": None, "unit": "", "citation": crashed})
     verdict = "BLOCK" if flat else "PASS"
+    # a missed deadline keeps the update out of the fleet but is not a safety finding - report it as such
+    perf = lambda v: v["rule"] == "mission_complete" or (v["rule"] == "stress_noninferiority" and not stress_rep["safety_regressions"])
+    block_kind = None if not flat else "performance" if all(perf(v) for v in flat) else "safety"
     vision = None
     sim_flat = [v for v in flat if "round" in v]
     if sim_flat:
         first = sim_flat[0]
         tr = next(r["trace"] for r in all_res[first["round"]] if r["scenario"]["name"] == first["scenario"])
         vs = next(r["violations"] for r in all_res[first["round"]] if r["scenario"]["name"] == first["scenario"])
-        png = ROOT / "out" / f"{cand_path.stem}_violation.png"
+        png = (ROOT / "out" if export else Path(tempfile.mkdtemp())) / f"{cand_path.stem}_violation.png"
         png.parent.mkdir(exist_ok=True)
         sim.save_frame(tr, first["t"], png, vs)
         vr = agents.vision().ask("This is a top-down frame from an airport apron simulation (green square = "
@@ -343,14 +377,14 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
                                  "zone, red X = safety violation). In two sentences, describe the hazard.", image=png)
         if vr:
             llm.note("described frame")
-        vision = {"frame": png.relative_to(ROOT).as_posix(),
+        vision = {"frame": f"out/{png.name}",
                   "description": vr["text"] if vr else "vision unavailable (no META key/cache)",
                   "source": "meta" if vr else None}
         if gif:
             sim.animate(tr, ROOT / "out" / f"{cand_path.stem}_violation.gif", vs, stride=10)
 
     body = {
-        "candidate": rel, "verdict": verdict, "violations": flat,
+        "candidate": rel, "verdict": verdict, "block_kind": block_kind, "violations": flat,
         "spec_source": spec_source, "invariants": params, "rejected_llm_output": rejected,
         "rounds": log, "scenarios_run": [[r["scenario"] for r in rs] for rs in all_res],
         "vision": vision, "stress": stress_rep, "subq_proposed_invariants": proposed_inv,
@@ -427,11 +461,12 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
         g["calls"] += 1; g["cached"] += u["cached"]; g["prompt_tokens"] += u["prompt_tokens"] or 0
         g["latency_s"] = round(g["latency_s"] + u["latency_s"], 2)
     out.parent.mkdir(exist_ok=True)
-    out.write_text(json.dumps({**body, "written_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                               "deployed_after": body_dep, "usage": usage, "triage": triage,
-                               "alert": alert_res, "calls": calls, "snap_screen": screen}, indent=1))
+    if export:
+        out.write_text(json.dumps({**body, "written_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                   "deployed_after": body_dep, "usage": usage, "triage": triage,
+                                   "alert": alert_res, "calls": calls, "snap_screen": screen}, indent=1))
     llm.flush_calls()
-    print(f"\n{verdict}  {rel}   verdict_hash={body['verdict_hash'][:16]}  ({out.name})")
+    print(f"\n{verdict}{' (performance only: missed deadline, no safety violation)' if block_kind == 'performance' else ''}  {rel}   verdict_hash={body['verdict_hash'][:16]}  ({out.name})")
     for v in flat[:5]:
         print(f"  {v['rule']:20} scenario={v['scenario']} t={v['t']}s at ({v['x']},{v['y']}) "
               f"measured={v['measured']} limit={v['limit']}\n    {v['citation']}")
@@ -446,6 +481,12 @@ def verify(cand_path, rounds=4, gif=False, deploy=True, fuzz=0, alert_mode="both
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--sim-job"]:       # child of sim_isolated: scenarios on stdin, traces on stdout
+        job, out = json.load(sys.stdin), sys.stdout
+        sys.stdout = sys.stderr             # candidate prints must not corrupt the result
+        C = load_controller(job["path"])
+        out.write(json.dumps([sim.run(C(), sc) for sc in job["scenarios"]]))
+        sys.exit(0)
     ap = argparse.ArgumentParser()
     ap.add_argument("candidate", nargs="?")
     ap.add_argument("--candidate", dest="candidate_opt")

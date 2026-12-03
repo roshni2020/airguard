@@ -1,0 +1,16 @@
+{
+ "model": "muse-spark-1.2",
+ "text": "The autonomous baggage tractor at the top-center (green mark flagged with a red X for max_speed) is traveling at 6.1 m/s, exceeding the safe apron speed limit while positioned on the taxi lane immediately adjacent to parked aircraft at A6/A7 and overlapping active jet-blast zones shown as orange dashed boxes. This high speed in a congested apron creates a severe collision and loss-of-control hazard due to reduced braking distance and potential jet-blast interaction near aircraft at B20 and B16.",
+ "usage": {
+  "completion_tokens": 1279,
+  "prompt_tokens": 889,
+  "total_tokens": 2168,
+  "completion_tokens_details": {
+   "reasoning_tokens": 1166
+  },
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "latency_s": 13.47
+}

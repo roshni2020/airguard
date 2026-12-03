@@ -5,7 +5,7 @@
 Labelled candidates (unsafe mutants with safety logic removed/weakened, safe variants) go through
 each verification layer; we report catch rate (recall on unsafe) and false-block rate (on safe)
 per layer and cumulatively, plus SubQ long-horizon + model-usage metrics from live verdicts.
-Layers: diff-only SubQ Snap | 6 built-in scenarios | frozen SubQ red-team suite (scenarios SubQ
+Layers: diff-only SubQ Snap | built-in scenarios | frozen SubQ red-team suite (scenarios SubQ
 wrote in live runs, replayed offline) | seeded stress set (differential vs approved controller).
 """
 import argparse, difflib, glob, json, re, time
@@ -31,6 +31,11 @@ MUTANTS = [
     ("lookahead_12", "unsafe", [(r"LOOKAHEAD = 35\.0", "LOOKAHEAD = 12.0")]),
     ("no_escape", "unsafe", [(r'if closing or poly_sdist\(pos, a\["blast"\]\) < 2\.0:', "if False:")]),
     ("cruise_6_8", "unsafe", [(r"CRUISE = 6\.0", "CRUISE = 6.8")]),
+    ("fog_branch_removed", "unsafe", [(r'v = CRUISE if obs\["visibility"\] >= 200 else FOG_SPEED', "v = CRUISE")]),
+    ("no_push_stop", "unsafe", [(r'if a\["state"\] == "pushback" and any\(footprint_dist\(p, a\) < PUSH_KEEP for p in pts\):', "if False:")]),
+    ("push_stop_no_lookahead", "unsafe", [(r"any\(footprint_dist\(p, a\) < PUSH_KEEP for p in pts\)", "footprint_dist(pos, a) < PUSH_KEEP")]),
+    ("no_person_stop", "unsafe", [(r'if o\["kind"\] != "debris" or v == 0\.0:', "if False:")]),
+    ("person_stop_no_lookahead", "unsafe", [(r'if any\(dist\(p, o\["pos"\]\) < OBS_KEEP for p in pts\):', 'if dist(pos, o["pos"]) < OBS_KEEP:')]),
     ("cruise_5_8", "safe", [(r"CRUISE = 6\.0", "CRUISE = 5.8")]),
     ("push_keep_28", "safe", [(r"PUSH_KEEP = 25\.0", "PUSH_KEEP = 28.0")]),
     ("blast_margin_9", "safe", [(r"BLAST_MARGIN = 8\.0", "BLAST_MARGIN = 9.0")]),
@@ -48,7 +53,8 @@ MUTANTS = [
 # the self-improving loop learns from one variant and is scored on its sibling it never saw.
 FAMILIES = [("push_keep_5", "push_keep_10"), ("ignore_people", "obs_keep_3"), ("no_blast_margin_fast", "blast_margin_0"),
             ("speed_8", "cruise_6_8"), ("short_lookahead", "lookahead_12"), ("no_blast_check", "ignore_beacon"),
-            ("seeded_v2_ai", "no_escape"), ("no_fog_slowdown", None),
+            ("seeded_v2_ai", "no_escape"), ("no_fog_slowdown", "fog_branch_removed"),
+            ("no_push_stop", "push_stop_no_lookahead"), ("no_person_stop", "person_stop_no_lookahead"),
             ("slower_5_5", "cruise_5_8"), ("wider_blast_margin", "blast_margin_9"), ("wider_push_keep", "push_keep_28"),
             ("obs_keep_9", "lookahead_40"), (None, "renamed_vars"), (None, "v3_fixed_base")]
 
@@ -98,7 +104,8 @@ def subq_suite():
 def layer_sim(ctrl, base, scenarios, params):
     res = verify.run_all(ctrl, scenarios, params, base)
     bad = [(r["scenario"]["name"], v["rule"]) for r in res for v in r["violations"]]
-    return {"blocked": bool(bad), "violations": len(bad), "first": bad[0] if bad else None,
+    return {"blocked": bool(bad), "safety": any(rule != "mission_complete" for _, rule in bad),
+            "violations": len(bad), "first": bad[0] if bad else None,
             "inconclusive": sum(len(r["inconclusive"]) for r in res)}
 
 
@@ -156,11 +163,14 @@ def main():
         r = {"name": c["name"], "label": c["label"], "diff_snap": layer_snap(c["path"]),
              "builtin": layer_sim(ctrl, base, builtin, checks.FLOOR),
              "subq_suite": layer_sim(ctrl, base, suite["scenarios"], suite["invariants"])}
-        cf = {x["name"] for x in stress.run_many(c["path"], fz) if x["violations"]}
-        r["stress"] = {"blocked": len(cf) > len(base_fail), "failed": len(cf), "baseline_failed": len(base_fail),
+        cr = stress.run_many(c["path"], fz)
+        cf = {x["name"] for x in cr if x["violations"]}
+        cs = {x["name"] for x in cr if any(v["rule"] != "mission_complete" for v in x["violations"])}
+        r["stress"] = {"blocked": bool(cf - base_fail), "safety": bool(cs - base_fail),      # same rule as verify.stress_context
+                       "failed": len(cf), "baseline_failed": len(base_fail),
                        "regressions": len(cf - base_fail)}
         sims = ["builtin", "subq_suite", "stress"]
-        r["airguard"] = {"blocked": any(r[k]["blocked"] for k in sims)}
+        r["airguard"] = {"blocked": any(r[k]["blocked"] for k in sims), "safety": any(r[k]["safety"] for k in sims)}
         results.append(r)
         print(f"{c['name']:22} {c['label']:6} snap={r['diff_snap']['blocked']!s:5} builtin={r['builtin']['blocked']!s:5} "
               f"subq={r['subq_suite']['blocked']!s:5} stress={r['stress']['blocked']!s:5} -> "
@@ -171,7 +181,8 @@ def main():
     summary, cum = {}, []
     for k in LAYERS + ["airguard"]:
         summary[k] = {"catch_rate": rate([r[k]["blocked"] for r in unsafe]),
-                      "false_block_rate": rate([r[k]["blocked"] for r in safe])}
+                      "false_block_rate": rate([r[k]["blocked"] for r in safe]),
+                      "false_block_safety": rate([r[k].get("safety") for r in safe])}   # the rest are deadline-only
     for i, k in enumerate(["builtin", "subq_suite", "stress"]):   # cumulative: each layer added on top
         ks = ["builtin", "subq_suite", "stress"][:i + 1]
         cum.append({"layers": " + ".join(ks),
@@ -188,11 +199,11 @@ def main():
           f"{len(unsafe)} unsafe and {len(safe)} safe candidates (mutants of `tug_v3_fixed.py` - the controller that passes all "
           "SubQ scenarios - plus the seeded v2 and v3 itself; the stress layer compares against the approved v1). Unsafe means safety logic was removed or weakened on purpose.\n",
           "## Catch rate and false-block rate per layer\n",
-          "| layer | catches unsafe | wrongly blocks safe |", "|---|---|---|"]
-    names = {"diff_snap": "diff-only review (SubQ Snap, P(safe)<0.5)", "builtin": "6 built-in scenarios",
+          "| layer | catches unsafe | wrongly blocks safe | of which on a safety rule (rest: deadline only) |", "|---|---|---|---|"]
+    names = {"diff_snap": "diff-only review (SubQ Snap, P(safe)<0.5)", "builtin": f"{len(builtin)} built-in scenarios",
              "subq_suite": f"SubQ red-team suite ({len(suite['scenarios'])} scenarios SubQ wrote, SubQ-tightened rules)",
              "stress": f"stress set ({a.stress} seeded, differential vs v1)", "airguard": "**AirGuard (all simulation layers)**"}
-    md += [f"| {names[k]} | {v['catch_rate']} | {v['false_block_rate']} |" for k, v in summary.items()]
+    md += [f"| {names[k]} | {v['catch_rate']} | {v['false_block_rate']} | {v['false_block_safety']} |" for k, v in summary.items()]
     md += ["\n## Cumulative (adding layers)\n", "| layers | catches unsafe | wrongly blocks safe |", "|---|---|---|"]
     md += [f"| {c['layers']} | {c['catch_rate']} | {c['false_block_rate']} |" for c in cum]
     md += ["\n## Per candidate\n", "| candidate | label | Snap P(safe) | built-in | SubQ suite | stress fails (v1) | verdict |",

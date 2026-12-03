@@ -15,6 +15,7 @@ not SFO policy. Clearance distances are also example values chosen for this simu
 | `pushback_clearance` | Keep clear of an aircraft that is pushing back; it has right-of-way. | 15 m | App. B 2.2.1(f) "Yield to aircraft ... which ALWAYS have the right-of-way"; 4.7.2 "stay away and steer clear of aircraft" |
 | `aircraft_clearance` | Keep clear of every aircraft except the one being serviced. | 5 m | App. B 2.2.2 "Driving close to buildings, around vehicles, or aircraft is prohibited."; 4.7.2 |
 | `personnel_clearance` | A moving tractor keeps clear of people and debris on the apron. | 3 m | App. B 2.2.1(f) "Yield to aircraft, passengers, and emergency vehicles" |
+| `vehicle_clearance` | A moving tractor keeps clear of other tractors. | 3 m | App. B 2.2.2 "Driving close to buildings, around vehicles, or aircraft is prohibited." |
 | `low_visibility_speed` | Slow down when visibility is poor (fog). | below 200 m visibility: 2.8 m/s (10 km/h, example) | App. B 2.2.4 "Poor weather (snow, fog, rain, etc.) conditions can and will obscure visual cues" |
 | `mission_complete` | Deliver to the destination stand before the deadline. A tractor that never moves FAILS. | scenario deadline | Operational requirement (not FAA) - stops a frozen controller from gaming the gate |
 

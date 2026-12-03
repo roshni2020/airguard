@@ -117,13 +117,14 @@ class Aircraft:
         bl, hw = self.d["jet_blast_m"]["idle"], ey + 10
         return {"fuselage": (P(0, 0), P(L, 0)),
                 "wing": (P(0.45 * L, -W / 2), P(0.45 * L, W / 2)),
-                "blast": [P(ex, -hw), P(ex + bl, -hw), P(ex + bl, hw), P(ex, hw)]}
+                # tuples: the controller gets this same geometry in obs and must not be able to edit it
+                "blast": (P(ex, -hw), P(ex + bl, -hw), P(ex + bl, hw), P(ex, hw))}
 
 def footprint_dist(p, g):
     return min(seg_dist(p, *g["fuselage"]) - 2.0, seg_dist(p, *g["wing"]) - 0.5)
 
 class Obstacle:
-    """Person or debris: walks along `path` at `speed` from t0 (debris: speed 0)."""
+    """Person, debris or another tractor ("vehicle"): moves along `path` at `speed` from t0 (debris: speed 0)."""
     def __init__(self, spec):
         self.kind, self.path = spec.get("kind", "person"), [tuple(p) for p in spec["path"]]
         self.speed, self.t0 = spec.get("speed", 1.2), spec.get("t0", 0.0)
@@ -159,7 +160,7 @@ def run(controller, scenario):
     while t <= T + 1e-9:
         geoms = [(a, a.geometry(t)) for a in aircraft]
         obs = {"t": round(t, 1), "pos": (x + rng.gauss(0, noise), y + rng.gauss(0, noise)),
-               "heading": hd, "speed": v, "route": route, "goal": goal, "visibility": vis,
+               "heading": hd, "speed": v, "route": tuple(route), "goal": goal, "visibility": vis,
                "sensor_range": rng_sensor, "aircraft": [], "obstacles": []}
         for a, g in geoms:
             if g and footprint_dist((x, y), g) <= rng_sensor:
@@ -189,10 +190,12 @@ def run(controller, scenario):
             if st_ in ("engines_running", "pushback") or ent:
                 blast.append((sd, a.stand))
         bd, bs = min(blast) if blast else (999, None)
-        min_obs = min([dist((x, y), o.pos(t)) for o in obstacles] or [999])
+        min_obs = min([dist((x, y), o.pos(t)) for o in obstacles if o.kind != "vehicle"] or [999])
+        min_veh = min([dist((x, y), o.pos(t)) for o in obstacles if o.kind == "vehicle"] or [999])
         steps.append({"t": round(t, 1), "x": round(x, 2), "y": round(y, 2), "v": round(v, 2),
                       "min_ac": round(min_ac, 2), "min_push": round(min_push, 2),
                       "blast": round(bd, 2), "blast_stand": bs, "min_obs": round(min_obs, 2),
+                      "min_veh": round(min_veh, 2),
                       "vis": vis})
         if done_t is None and dist((x, y), goal) < 3.0 and v < 0.5:
             done_t = t

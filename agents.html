@@ -68,6 +68,10 @@ O.calls.forEach(c => { const m = byModel[c.model] ||= { calls: 0, live: 0, tok: 
 const ROLE = { 'subq-preview': ['SubQ long-context LLM', 'Best at deep reasoning over huge context: red team and test generation', 'slowest per call, largest context'],
   'subq-snap-1.1': ['SubQ Snap decision model', 'Best at fast yes/no or score decisions over large state; answers are probabilities', 'fastest per token'],
   'muse-spark-1.2': ['Meta Muse Spark', 'Writes code from a change request and describes images (vision)', 'small prompts'] };
+// current model IDs do the same jobs as the retired ones the recorded runs used
+Object.entries({ 'subq-savant-1.4': 'subq-preview', 'subq-snap-1.2': 'subq-snap-1.1', 'muse-spark-1.3': 'muse-spark-1.2' }).forEach(([n, o]) => {
+  ROLE[n] = [...ROLE[o]]; });
+ROLE['subq-savant-1.4'][0] = 'SubQ Savant long-context LLM';
 document.getElementById('cmp').innerHTML = '<tr><th>model</th><th>used for</th><th>calls (live)</th><th>avg latency (live)</th><th>avg prompt tokens</th><th>tokens / second</th><th>verdict</th></tr>' +
   Object.entries(byModel).map(([m, x]) => { const al = x.live ? x.liveLat / x.live : 0, tps = x.liveLat ? x.liveTok / x.liveLat : 0, r = ROLE[m] || [m, '', ''];
     return `<tr><td><b>${esc(r[0])}</b><br><span style="color:var(--muted)">${esc(m)}</span></td><td>${esc(r[1])}</td><td class="n">${x.calls} (${x.live})</td><td class="n">${al.toFixed(1)} s</td><td class="n">${fmt(Math.round(x.tok / x.calls))}</td><td class="n">${fmt(Math.round(tps))}</td><td>${esc(r[2])}</td></tr>`; }).join('');

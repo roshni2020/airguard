@@ -11,7 +11,7 @@ import llm
 
 
 class Agent:
-    """Chat agent (SubQ subq-preview or Meta). With memory=True it keeps the whole conversation -
+    """Chat agent (SubQ Savant or Meta). With memory=True it keeps the whole conversation -
     that is how the red team carries every earlier trace into the next round."""
 
     def __init__(self, name, model, role, system=None, memory=True, budget_tokens=1_000_000):
@@ -26,7 +26,7 @@ class Agent:
         """Send one user turn. Returns {"text", "json", "hash", "usage", "cached"} or None
         (no key / offline cache miss / over budget). The reply joins memory if memory=True."""
         msgs = self.history + [{"role": "user", "content": content}]
-        est = sum(len(json.dumps(m)) for m in msgs) // 3            # conservative chars->tokens
+        est = sum(len(json.dumps(m)) for m in msgs) * 5 // 8        # 1.6 chars/token, measured on trace-heavy prompts (out/calls.jsonl)
         if est > self.budget:
             print(f"  [{self.name}] over budget ({est:,} > {self.budget:,} est. tokens) - skipped")
             return None
@@ -66,7 +66,7 @@ CREW = {
 
 
 def redteam(system):
-    return Agent("subq-redteam", "subq", CREW["subq-redteam"], system, memory=True, budget_tokens=1_200_000)
+    return Agent("subq-redteam", "subq", CREW["subq-redteam"], system, memory=True, budget_tokens=3_800_000)   # Savant window is 4M
 
 
 def improver(system):
@@ -91,6 +91,6 @@ if __name__ == "__main__":
     for name, role in CREW.items():
         m = models["snap" if name.startswith("snap") else "meta" if name.startswith("meta") else "subq"]
         mem = "yes" if name == "subq-redteam" else "no"
-        bud = {"subq-redteam": "1,200,000", "subq-improve": "400,000"}.get(name, "393,216" if name.startswith("snap") else "50,000")
+        bud = {"subq-redteam": "3,800,000", "subq-improve": "400,000"}.get(name, "393,216" if name.startswith("snap") else "50,000")
         print(f"{name:20} {m:16} {mem:7} {bud:>11}  {role}")
     print("\nJudge: deterministic Python (checks.py) - no agent decides PASS/BLOCK.")

@@ -13,7 +13,7 @@ import sim
 
 API = "https://api.twilio.com/2010-04-01/Accounts/{sid}/{kind}.json"
 VARS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM", "ALERT_TO")
-SEVERITY_ORDER = {"jet_blast_zone": 0, "pushback_clearance": 1, "personnel_clearance": 2, "aircraft_clearance": 3,
+SEVERITY_ORDER = {"jet_blast_zone": 0, "pushback_clearance": 1, "personnel_clearance": 2, "vehicle_clearance": 2, "aircraft_clearance": 3,
                   "max_speed": 4, "low_visibility_speed": 5, "stress_noninferiority": 6, "mission_complete": 7}
 
 
@@ -72,8 +72,8 @@ def alert(verdict, mode="both", notify_pass=False):
         print("alert skipped: twilio not configured")
         res["status"] = "skipped"
         return res
-    if verdict.get("verdict") == "PASS":
-        mode = "sms"
+    if verdict.get("verdict") == "PASS" or verdict.get("block_kind") == "performance":
+        mode = "sms"                                       # a missed deadline is not worth a phone call
     elif mode == "both" and verdict.get("triage"):        # Snap only picks the channel; default stays both
         worst = max((s["score"] for s in verdict["triage"].get("severity", [])), default=None)
         if worst is not None and worst < 0.5 and verdict["triage"].get("page_ops_now", 1) < 0.5:

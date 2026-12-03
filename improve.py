@@ -20,11 +20,11 @@ BASE = ROOT / "tugs/tug_v3_fixed.py"          # approved controller the mutants 
 def _judge(args):
     path, sc, params = args
     r = verify.run_all(verify.load_controller(path), [sc], params, verify.load_controller(BASE))[0]
-    return bool(r["violations"]), r["near_misses"]
+    return bool(r["violations"]), r["near_misses"], any(v["rule"] != "mission_complete" for v in r["violations"])
 
 
 class Memo:
-    """(candidate, scenario) -> (blocked, near_misses). Invariants are fixed, so results carry over."""
+    """(candidate, scenario) -> (blocked, near_misses, blocked_on_safety_rule). Invariants are fixed, so results carry over."""
     def __init__(self, params):
         self.params, self.d = params, {}
 
@@ -43,7 +43,9 @@ def metrics(memo, cands, scenarios):
     memo.fill(cands, scenarios)
     un = [c for c in cands if c["label"] == "unsafe"]; sa = [c for c in cands if c["label"] == "safe"]
     cu = sum(memo.blocked(c, scenarios) for c in un); fs = sum(memo.blocked(c, scenarios) for c in sa)
+    fss = sum(any(memo.d[(c["name"], s["name"])][2] for s in scenarios) for c in sa)   # the rest are deadline-only
     return {"catch": cu / len(un), "catch_n": f"{cu}/{len(un)}", "false_block": fs / len(sa), "fb_n": f"{fs}/{len(sa)}",
+            "fb_safety_n": f"{fss}/{len(sa)}",
             "escaped": [c["name"] for c in un if not memo.blocked(c, scenarios)],
             "false_blocked": [c["name"] for c in sa if memo.blocked(c, scenarios)]}
 
@@ -121,7 +123,7 @@ def main():
     m_tr, m_ho = metrics(memo, TRAIN, cur["scenarios"]), metrics(memo, HELD, cur["scenarios"])
     rows.append({"version": cur["version"], "train": m_tr["catch_n"], "held": m_ho["catch"], "held_n": m_ho["catch_n"],
                  "fb_n": m_ho["fb_n"], "status": "current"})
-    print(f"start {cur['version']}: train {m_tr['catch_n']} escaped {m_tr['escaped']} | held-out catch {m_ho['catch_n']} (escaped {m_ho['escaped']}), false-block {m_ho['fb_n']} {m_ho['false_blocked']}")
+    print(f"start {cur['version']}: train {m_tr['catch_n']} escaped {m_tr['escaped']} | held-out catch {m_ho['catch_n']} (escaped {m_ho['escaped']}), false-block {m_ho['fb_n']} ({m_ho['fb_safety_n']} on a safety rule) {m_ho['false_blocked']}")
     for it in range(1, a.iterations + 1):
         if not m_tr["escaped"]:
             print("no escaped TRAIN mutants - nothing to learn"); break
@@ -147,7 +149,7 @@ def main():
         rows.append({"version": ver, "train": c_tr["catch_n"], "held": c_ho["catch"], "held_n": c_ho["catch_n"],
                      "fb_n": c_ho["fb_n"], "status": "ADOPTED" if adopt else "rejected"})
         print(f"iter {it}: {ver} +{len(new)} scenarios | train {c_tr['catch_n']} | held-out catch {m_ho['catch_n']} -> {c_ho['catch_n']}, "
-              f"false-block {m_ho['fb_n']} -> {c_ho['fb_n']} => {'ADOPTED' if adopt else 'REJECTED (current stays)'}")
+              f"false-block {m_ho['fb_n']} -> {c_ho['fb_n']} ({c_ho['fb_safety_n']} on a safety rule) => {'ADOPTED' if adopt else 'REJECTED (current stays)'}")
         if not adopt:   # tell SubQ why: its rejected scenarios + how close each escaped mutant came
             lines = []
             for sc in new:

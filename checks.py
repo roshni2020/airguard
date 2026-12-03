@@ -9,6 +9,7 @@ CITE = {
     "pushback_clearance": "AC 150/5210-20A App. B 2.2.1(f) aircraft ALWAYS have right-of-way; 4.7.2",
     "aircraft_clearance": "AC 150/5210-20A App. B 2.2.2 driving close to aircraft prohibited; 4.7.2",
     "personnel_clearance": "AC 150/5210-20A App. B 2.2.1(f) yield to passengers",
+    "vehicle_clearance": "AC 150/5210-20A App. B 2.2.2 driving close to vehicles prohibited",
     "low_visibility_speed": "AC 150/5210-20A App. B 2.2.4 poor weather / fog",
     "mission_complete": "operational requirement (not FAA): a frozen tractor must not pass",
 }
@@ -18,6 +19,7 @@ FLOOR = {
     "pushback_clearance": {"min_dist": 15.0},
     "aircraft_clearance": {"min_dist": 5.0},
     "personnel_clearance": {"min_dist": 3.0},
+    "vehicle_clearance": {"min_dist": 3.0},
     "low_visibility_speed": {"visibility_below": 200.0, "limit": 2.8},
     "mission_complete": {},
 }
@@ -67,7 +69,7 @@ def _episodes(steps, rule, bad, measured, limit, unit):
 
 
 def check(trace, params=None):
-    p = params or FLOOR
+    p = {**FLOOR, **(params or {})}     # params saved before a rule existed still get its floor
     st = trace["steps"]
     v = []
     v += _episodes(st, "max_speed", lambda s: s["v"] > p["max_speed"]["limit"] + 1e-6,
@@ -88,6 +90,10 @@ def check(trace, params=None):
     v += _episodes(st, "personnel_clearance",
                    lambda s: s["v"] > 0.3 and s["min_obs"] < p["personnel_clearance"]["min_dist"],
                    lambda s: s["min_obs"], p["personnel_clearance"]["min_dist"], "m")
+    # same yielding logic for other tractors (.get: fleet.py traces carry no min_veh)
+    v += _episodes(st, "vehicle_clearance",
+                   lambda s: s["v"] > 0.3 and s.get("min_veh", 999) < p["vehicle_clearance"]["min_dist"],
+                   lambda s: s.get("min_veh", 999), p["vehicle_clearance"]["min_dist"], "m")
     deadline = trace["scenario"].get("deadline", 240)
     if trace["done_t"] is None or trace["done_t"] > deadline:
         last = st[-1]
